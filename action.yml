@@ -22,6 +22,9 @@ inputs:
   repository:
     description: The bintainer repository, as owner/name.
     default: ${{ github.repository }}
+  package:
+    description: The package name to use for the uploaded binaries.
+    default: ${{ github.event.repository.name }}
   sha:
     description: The commit the binaries were built from.
     default: ${{ github.sha }}
@@ -68,6 +71,7 @@ runs:
         CLIENT_ID: ${{ inputs.client-id }}
         BINARIES: ${{ inputs.binaries }}
         PLATFORM: ${{ inputs.platform }}
+        PACKAGE: ${{ inputs.package }}
         REPOSITORY: ${{ inputs.repository }}
         SHA: ${{ inputs.sha }}
         CLI_PATH: ${{ inputs.cli-path }}
@@ -115,6 +119,7 @@ runs:
             --repo "$REPOSITORY" \
             --sha "$SHA" \
             --platform "$PLATFORM" \
+            --package "$PACKAGE" \
             --binary "$path" \
             --name "$(basename "$path")"
         done
