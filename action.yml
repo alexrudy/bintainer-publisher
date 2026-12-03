@@ -1,0 +1,120 @@
+name: Publish to bintainer
+description: >
+  Uploads binaries to a bintainer server, authorized by trusted publishing through Bastion.
+  The job needs the `id-token: write` permission. Runs on Linux x86_64 unless `cli-path` is set.
+
+inputs:
+  bintainer-url:
+    description: The bintainer server to publish to.
+    required: true
+  bastion-url:
+    description: The Bastion server that issues the publishing token.
+    required: true
+  client-id:
+    description: The Bastion client the token is for.
+    required: true
+  binaries:
+    description: Paths of the binaries to upload, one per line. Each is stored under its file name.
+    required: true
+  platform:
+    description: The target triple the binaries were built for.
+    required: true
+  repository:
+    description: The bintainer repository, as owner/name.
+    default: ${{ github.repository }}
+  sha:
+    description: The commit the binaries were built from.
+    default: ${{ github.sha }}
+  cli-path:
+    description: A bintainer client to use instead of downloading a released one.
+  cli-version:
+    description: The release of this repository to download the client from, such as cli-<sha>.
+    default: latest
+
+runs:
+  using: composite
+  steps:
+    # GitHub does not enforce `required`, so check before doing anything else.
+    - name: Check the inputs
+      shell: bash
+      env:
+        BINTAINER_URL: ${{ inputs.bintainer-url }}
+        BASTION_URL: ${{ inputs.bastion-url }}
+        CLIENT_ID: ${{ inputs.client-id }}
+        BINARIES: ${{ inputs.binaries }}
+        PLATFORM: ${{ inputs.platform }}
+      run: |
+        missing=()
+        [ -n "$BINTAINER_URL" ] || missing+=(bintainer-url)
+        [ -n "$BASTION_URL" ] || missing+=(bastion-url)
+        [ -n "$CLIENT_ID" ] || missing+=(client-id)
+        [ -n "$BINARIES" ] || missing+=(binaries)
+        [ -n "$PLATFORM" ] || missing+=(platform)
+        if [ "${#missing[@]}" -gt 0 ]; then
+          echo "::error::Missing required inputs: ${missing[*]}"
+          exit 1
+        fi
+        if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
+          echo "::error::The job needs the 'id-token: write' permission."
+          exit 1
+        fi
+
+    # One step, so that the token is never visible to the rest of the job.
+    - name: Publish
+      shell: bash
+      env:
+        BINTAINER_SERVER_URL: ${{ inputs.bintainer-url }}
+        BASTION_URL: ${{ inputs.bastion-url }}
+        CLIENT_ID: ${{ inputs.client-id }}
+        BINARIES: ${{ inputs.binaries }}
+        PLATFORM: ${{ inputs.platform }}
+        REPOSITORY: ${{ inputs.repository }}
+        SHA: ${{ inputs.sha }}
+        CLI_PATH: ${{ inputs.cli-path }}
+        CLI_VERSION: ${{ inputs.cli-version }}
+        ACTION_REPOSITORY: alexrudy/bintainer-publisher
+      run: |
+        set -euo pipefail
+
+        if [ -n "$CLI_PATH" ]; then
+          cli=$(realpath "$CLI_PATH")
+        else
+          if [ "$RUNNER_OS-$RUNNER_ARCH" != Linux-X64 ]; then
+            echo "::error::No released client for $RUNNER_OS $RUNNER_ARCH. Set cli-path."
+            exit 1
+          fi
+          if [ "$CLI_VERSION" = latest ]; then
+            release=latest/download
+          else
+            release="download/$CLI_VERSION"
+          fi
+          cli="$(mktemp -d "$RUNNER_TEMP/bintainer.XXXXXX")/bintainer"
+          curl --fail -sSL --retry 3 -o "$cli" \
+            "https://github.com/$ACTION_REPOSITORY/releases/$release/bintainer-x86_64-unknown-linux-musl"
+          chmod +x "$cli"
+        fi
+
+        # Check every path before uploading any of them.
+        paths=()
+        while IFS= read -r path; do
+          [ -n "$path" ] || continue
+          if [ ! -f "$path" ]; then
+            echo "::error::No such binary: $path"
+            exit 1
+          fi
+          paths+=("$path")
+        done <<<"$BINARIES"
+
+        token=$("$cli" ci-token --bastion-url "$BASTION_URL" --client-id "$CLIENT_ID")
+        echo "::add-mask::$token"
+        export BINTAINER_TOKEN="$token"
+
+        "$cli" whoami
+        for path in "${paths[@]}"; do
+          "$cli" upload \
+            --repo "$REPOSITORY" \
+            --sha "$SHA" \
+            --platform "$PLATFORM" \
+            --binary "$path" \
+            --name "$(basename "$path")"
+        done
